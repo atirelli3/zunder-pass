@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+# @zunder.name   pass
+# @zunder.prefix pass
+# @zunder.help pass [text] — password store entries; Enter copies for 45 s
+# @zunder.help pass — says whether pass is installed and a store is configured
+import json, os, shlex, shutil, sys, tempfile
+
+
+def info(title, subtitle):
+    return {"title": title, "subtitle": subtitle, "action": {"fill": "pass "}}
+
+
+def rows(store, q, have_pass):
+    if not have_pass:
+        return [info("pass is not installed", "install the pass package, then type pass again")]
+    if not os.path.isfile(os.path.join(store, ".gpg-id")):
+        return [info("Password store not configured", "run pass init <gpg-id> in a terminal; entries show up here by themselves")]
+    out = []
+    for root, dirs, files in os.walk(store):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if f.endswith(".gpg"):
+                name = os.path.relpath(os.path.join(root, f), store)[:-4]
+                if q in name.lower():
+                    out.append({"title": name, "subtitle": "Enter copies for 45 s, kept out of the history",
+                                "action": {"run": f"PATH=\"$HOME/.config/zunder/sensitive:$PATH\" pass -c {shlex.quote(name)}"}})
+    return out or ([] if q else [info("Password store is empty", "add an entry with pass insert <name>")])
+
+
+def selftest():
+    with tempfile.TemporaryDirectory() as d:
+        assert rows(d, "", False)[0]["title"] == "pass is not installed"
+        assert rows(d, "", True)[0]["title"] == "Password store not configured", "dir without .gpg-id is not a store"
+        assert rows(d + "/missing", "", True)[0]["title"] == "Password store not configured"
+        open(d + "/.gpg-id", "w").close()
+        assert rows(d, "", True)[0]["title"] == "Password store is empty"
+        assert rows(d, "x", True) == []
+        os.makedirs(d + "/web/.git")
+        for p in ("web/Mail Box.gpg", "bank.gpg", "web/.git/hidden.gpg", "notes.txt"):
+            open(os.path.join(d, p), "w").close()
+        assert sorted(r["title"] for r in rows(d, "", True)) == ["bank", "web/Mail Box"]
+        r = rows(d, "mail", True)
+        assert [x["title"] for x in r] == ["web/Mail Box"] and "pass -c 'web/Mail Box'" in r[0]["action"]["run"]
+        assert rows(d, "zzz", True) == []
+    print("pass selftest ok")
+
+
+if sys.argv[1:] == ["--selftest"]:
+    selftest()
+    sys.exit()
+
+try:
+    q = (sys.argv[1] if len(sys.argv) > 1 else "").lower()
+    store = os.environ.get("PASSWORD_STORE_DIR", os.path.expanduser("~/.password-store"))
+    for r in rows(store, q, shutil.which("pass") is not None):
+        print(json.dumps(r))
+except Exception as e:
+    print(json.dumps({"title": f"{type(e).__name__}: {str(e)[:120]}", "hint": "error"}))
